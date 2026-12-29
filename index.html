@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="no">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta name="description" content="Kryss av når du kan. Ingen innlogging.">
+<title>Når kan du?</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:640px;padding:12px 16px 40px;background:#fff;color:#000;color-scheme:light;font:16px/1.45 Tahoma,Verdana,Arial,sans-serif}
+h1{font-size:22px;margin:16px 0 8px}
+h2{font-size:16px;margin:20px 0 6px}
+p{margin:8px 0}
+a{color:#00c}
+input[type=text],input[type=time],select,textarea{font:inherit;padding:8px;border:2px inset #d4d0c8;background:#fff;color:#000;min-height:44px;border-radius:0}
+input[type=text],textarea{width:100%}
+main button{font:inherit;color:#000;background:#d4d0c8;border:2px outset #fff;box-shadow:0 0 0 1px #404040;padding:8px 16px;min-height:44px;border-radius:0;cursor:pointer}
+main button:active{border-style:inset}
+main button.go{font-weight:bold}
+:focus-visible{outline:2px dotted #000;outline-offset:2px}
+table{border-collapse:collapse;width:100%}
+td,th{border:1px solid #808080;padding:6px 8px;text-align:left;vertical-align:top}
+th{background:#d4d0c8;font-weight:normal}
+.cal{table-layout:fixed;max-width:420px}
+.cal th{text-align:center;padding:4px 0}
+.cal td{padding:0}
+.cal button{width:100%;min-height:42px;padding:0;border:0;box-shadow:none;background:#fff}
+.cal button[aria-pressed=true]{background:#9c9;font-weight:bold}
+.cal button:disabled{color:#999;cursor:default}
+.month{display:flex;justify-content:space-between;align-items:center;max-width:420px;margin-bottom:6px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.pick{display:flex;gap:12px;align-items:center;border:1px solid #808080;border-top-width:0;padding:12px 10px;cursor:pointer}
+.pick:first-child{border-top-width:1px}
+.pick input{width:22px;height:22px;margin:0;flex:none}
+.pick:has(:checked){background:#cfc}
+.err{color:#c00;font-weight:bold}
+.err:empty{display:none}
+.small{font-size:13px}
+.won{outline:3px solid #000;outline-offset:-3px}
+footer{border-top:1px solid #808080;margin-top:32px;padding-top:8px;font-size:13px}
+.link{background:none!important;border:0!important;box-shadow:none!important;color:#00c!important;text-decoration:underline;padding:4px 0!important;font-size:13px!important}
+</style>
+</head>
+<body>
+<main id="main"></main>
+<footer><a href="./">Lag en ny avstemning</a> | <a href="?personvern">Personvern</a></footer>
+<script>
+{
+// Tom streng når siden ligger på samme server. På GitHub Pages: adressen til serveren.
+const API='';
+const D=['søndag','mandag','tirsdag','onsdag','torsdag','fredag','lørdag'];
+const M=['januar','februar','mars','april','mai','juni','juli','august','september','oktober','november','desember'];
+const L=[[60,'1 time'],[90,'1,5 timer'],[120,'2 timer'],[150,'2,5 timer'],[180,'3 timer'],[240,'4 timer'],[360,'6 timer']];
+const pad=n=>String(n).padStart(2,'0');
+const key=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
+const day=k=>{const [y,m,d]=k.split('-').map(Number);return new Date(y,m-1,d)};
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const cap=s=>s[0].toUpperCase()+s.slice(1);
+const el=id=>document.getElementById(id);
+const dato=k=>{const d=day(k);return D[d.getDay()]+' '+d.getDate()+'.\u00a0'+M[d.getMonth()]};
+const slutt=(s,min)=>{const [h,m]=s.t.split(':').map(Number),d=day(s.d);d.setHours(h,m+min);return d};
+const kl=(s,min)=>{const e=slutt(s,min);return s.t+'–'+pad(e.getHours())+':'+pad(e.getMinutes())};
+const tekst=(s,min)=>dato(s.d)+' kl. '+kl(s,min);
+const store={get(k){try{return JSON.parse(localStorage.getItem('nkd:'+k))}catch{return null}},set(k,v){try{localStorage.setItem('nkd:'+k,JSON.stringify(v))}catch{}}};
+const base=location.origin+location.pathname;
+
+const q=new URLSearchParams(location.search),id=q.get('a');
+let nokkel=new URLSearchParams(location.hash.slice(1)).get('n');
+let poll=null,busy=false,ferdig=false,ny=false;
+const mine=(id&&store.get('svar:'+id))||{name:store.get('navn')||'',picks:[],none:false,token:null};
+const now=new Date();
+const f={title:'',days:[],times:['18:00'],min:120,off:[],y:now.getFullYear(),m:now.getMonth()};
+
+async function kall(method,path,data){
+  const h={};if(data)h['Content-Type']='application/json';if(nokkel)h.Authorization='Bearer '+nokkel;
+  let r;try{r=await fetch(API+'/api/polls'+path,{method,headers:h,body:data&&JSON.stringify(data)})}catch{throw Error('Får ikke kontakt. Sjekk nettet og prøv igjen.')}
+  const j=await r.json().catch(()=>({}));if(!r.ok)throw Error(j.error||'Noe gikk galt. Prøv igjen.');return j;
+}
+const feil=t=>{const e=el('err');if(e)e.textContent=t};
+async function gjor(fn){if(busy)return;busy=true;feil('');try{await fn()}catch(e){feil(e.message)}finally{busy=false}}
+
+const draftSlots=()=>f.days.slice().sort().flatMap(d=>f.times.slice().sort().map(t=>({d,t})));
+const kopi=(k,t,rows)=>`<textarea id="${k}" rows="${rows}" readonly aria-label="Tekst å kopiere">${esc(t)}</textarea><p><button type="button" data-copy="${k}">Kopier</button> <span id="${k}-ok" role="status"></span></p>`;
+const err='<p class="err" id="err" role="alert"></p>';
+
+function lag(){
+  const first=new Date(f.y,f.m,1),lead=(first.getDay()+6)%7,n=new Date(f.y,f.m+1,0).getDate(),today=key(new Date());
+  const cells=Array(lead).fill('<td></td>');
+  for(let i=1;i<=n;i++){const k=f.y+'-'+pad(f.m+1)+'-'+pad(i);
+    cells.push(`<td><button type="button" id="d${k}" data-day="${k}" aria-label="${dato(k)}" aria-pressed="${f.days.includes(k)}"${k<today?' disabled':''}>${i}</button></td>`)}
+  while(cells.length%7)cells.push('<td></td>');
+  let rows='';for(let i=0;i<cells.length;i+=7)rows+='<tr>'+cells.slice(i,i+7).join('')+'</tr>';
+  const sl=draftSlots(),egne=store.get('egne')||[];
+  return `<h1>Ny avstemning</h1><form id="flag">
+  <h2><label for="title">Hva gjelder det?</label></h2><input type="text" id="title" maxlength="80" placeholder="For eksempel: Øving før konserten" value="${esc(f.title)}">
+  <h2>Hvilke dager?</h2>
+  <div class="month"><button type="button" id="prev" data-m="-1" aria-label="Forrige måned">&lt;</button><b>${cap(M[f.m])} ${f.y}</b><button type="button" id="next" data-m="1" aria-label="Neste måned">&gt;</button></div>
+  <table class="cal"><tr>${['ma','ti','on','to','fr','lø','sø'].map(x=>`<th>${x}</th>`).join('')}</tr>${rows}</table>
+  <h2>Når på dagen?</h2>
+  <div class="row">${f.times.slice().sort().map(t=>`<span>${t} <button type="button" data-rt="${t}" aria-label="Fjern ${t}">Fjern</button></span>`).join('')}</div>
+  <div class="row" style="margin-top:8px"><input type="time" id="time" aria-label="Nytt klokkeslett" value="19:00"><button type="button" id="addt">Legg til</button></div>
+  <h2><label for="min">Hvor lenge?</label></h2><select id="min">${L.map(([v,t])=>`<option value="${v}"${v===f.min?' selected':''}>${t}</option>`).join('')}</select>
+  ${sl.length?`<h2>Dette kan folk velge mellom</h2><p class="small">Fjern krysset på tider som ikke er aktuelle.</p><div>${sl.map(s=>`<label class="pick"><input type="checkbox" data-keep="${s.d}${s.t}"${f.off.includes(s.d+s.t)?'':' checked'}>${cap(tekst(s,f.min))}</label>`).join('')}</div>`:''}
+  ${err}<p><button class="go">Lag avstemning</button></p></form>
+  ${egne.length?`<h2>Avstemninger du har laget her</h2><ul>${egne.map(e=>`<li><a href="?a=${esc(e.id)}#n=${esc(e.key)}">${esc(e.title)}</a></li>`).join('')}</ul>`:''}`;
+}
+function svar(){
+  const p=poll;
+  if(p.won!==null)return `<h1>${esc(p.title)}</h1><p>Tidspunktet er bestemt:</p><p><b>${cap(tekst(p.slots[p.won],p.minutes))}</b></p><p><button type="button" id="ics">Legg i kalenderen</button></p>`;
+  if(ferdig)return `<h1>Takk, ${esc(mine.name)}!</h1>${mine.picks.length?`<p>Du kan:</p><ul>${mine.picks.map(i=>`<li>${cap(tekst(p.slots[i],p.minutes))}</li>`).join('')}</ul>`:'<p>Du kan ikke på noen av tidene.</p>'}<p>Svaret er lagret. Du kan lukke siden.</p><p><button type="button" id="edit">Endre svaret</button></p>`;
+  return `<h1>${esc(p.title)}</h1><form id="fsvar"><h2><label for="name">Navnet ditt</label></h2><p class="small">Skriv gjerne instrument også, for eksempel Kari (trompet).</p><input type="text" id="name" maxlength="60" autocomplete="name" value="${esc(mine.name)}">
+  <h2>Kryss av når du kan</h2><div>${p.slots.map((s,i)=>`<label class="pick"><input type="checkbox" id="p${i}" data-pick="${i}"${mine.picks.includes(i)?' checked':''}>${cap(tekst(s,p.minutes))}</label>`).join('')}<label class="pick"><input type="checkbox" id="none"${mine.none?' checked':''}>Jeg kan ikke på noen av disse</label></div>
+  ${err}<p><button class="go">Send svar</button></p><p class="small">Bare den som laget avstemningen, ser hva du svarer.</p></form>`;
+}
+function res(){
+  const p=poll,n=p.answers.length,c=p.slots.map((_,i)=>p.answers.filter(a=>a.picks.includes(i)).length),max=Math.max(...c);
+  const invit=`<p>Send denne meldingen til dem som skal svare:</p>${kopi('inv','Hei! Når kan du? '+p.title+'. Kryss av her: '+base+'?a='+id,3)}`;
+  return `<h1>${esc(p.title)}</h1>
+  ${ny?`<p><b>Avstemningen er klar.</b></p>${invit}<p>Denne siden er bare for deg. Her ser du svarene. Lagre lenken til siden, så finner du tilbake også fra en annen maskin:</p>${kopi('adm',location.href,3)}`:''}
+  ${p.won!==null?`<h2>Bestemt: ${tekst(p.slots[p.won],p.minutes)}</h2>${kopi('best',p.title+' blir '+tekst(p.slots[p.won],p.minutes)+'.',2)}<p><button type="button" id="ics">Legg i kalenderen</button> <button type="button" id="undo">Angre valget</button></p>`:''}
+  <h2>${n?n+' har svart':'Ingen har svart ennå'}</h2>${err}
+  ${n?`<p>${p.answers.map(a=>esc(a.name)).join(', ')}</p><table><tr><th>Tid</th><th>Kan</th><th>Kan ikke</th></tr>${p.slots.map((s,i)=>`<tr class="${i===p.won?'won':''}" style="background:rgba(0,153,0,${(c[i]/n*.5).toFixed(2)})"><td>${cap(dato(s.d))}<br>kl. ${kl(s,p.minutes)}${p.won===null?`<br><button type="button" data-win="${i}" style="margin-top:6px">Velg</button>`:''}</td><td style="white-space:nowrap"><b>${c[i]} av ${n}</b>${c[i]===max&&max?'<br>Flest':''}</td><td>${p.answers.filter(a=>!a.picks.includes(i)).map(a=>esc(a.name)).join('<br>')||'Alle kan'}</td></tr>`).join('')}</table>`:''}
+  <p><button type="button" id="oppdater">Hent nye svar</button></p>
+  ${ny||p.won!==null?'':invit}
+  ${n?`<details><summary>Fjern et svar</summary><ul>${p.answers.map(a=>`<li>${esc(a.name)} <button type="button" class="link" data-slett="${a.id}">Fjern</button></li>`).join('')}</ul></details>`:''}
+  <details><summary>Slett avstemningen</summary><p>Alle svar blir borte med en gang.</p><p><button type="button" id="slettalt">Ja, slett alt</button></p></details>`;
+}
+const personvern=()=>`<h1>Personvern</h1><p>Siden lagrer tittelen på avstemningen, tidspunktene, navnet du skriver og hva du krysser av for. Den ber ikke om e-post eller telefonnummer, og har ingen reklame eller sporing.</p><p>Bare den som laget avstemningen, ser svarene. Alt slettes 30 dager etter den siste foreslåtte datoen. Sikkerhetskopier slettes innen en uke etter det.</p><p>Svarene lagres på en server i Tyskland. Nettleseren din husker navnet og svaret ditt, slik at du kan endre det.</p><p>Vil du ha svaret slettet før, si fra til den som sendte deg lenken.</p>`;
+
+function draw(focus){
+  el('main').innerHTML=q.has('personvern')?personvern():!id?lag():!poll?'<p>Henter avstemningen …</p>'+err:nokkel?res():svar();
+  if(focus&&el(focus))el(focus).focus({preventScroll:true});
+}
+async function hent(){poll=await kall('GET','/'+encodeURIComponent(id))}
+function ics(){
+  const s=poll.slots[poll.won],e=slutt(s,poll.minutes),t=poll.title.replace(/[\\;,]/g,'\\$&');
+  const a=s.d.replaceAll('-','')+'T'+s.t.replace(':','')+'00',b=key(e).replaceAll('-','')+'T'+pad(e.getHours())+pad(e.getMinutes())+'00';
+  const x=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Nar kan du//NO','BEGIN:VEVENT','UID:'+id+'@nar-kan-du','DTSTAMP:'+new Date().toISOString().replace(/[-:]|\.\d+/g,''),'DTSTART:'+a,'DTEND:'+b,'SUMMARY:'+t,'END:VEVENT','END:VCALENDAR',''].join('\r\n');
+  const l=document.createElement('a'),u=URL.createObjectURL(new Blob([x],{type:'text/calendar'}));l.href=u;l.download='avtale.ics';l.click();setTimeout(()=>URL.revokeObjectURL(u),1e4);
+}
+const glem=()=>store.set('egne',(store.get('egne')||[]).filter(e=>e.id!==id));
+
+document.addEventListener('click',e=>{
+  const b=e.target.closest('button');if(!b)return;const x=b.dataset;
+  if(x.day){f.days=f.days.includes(x.day)?f.days.filter(d=>d!==x.day):[...f.days,x.day];return draw(b.id)}
+  if(x.m){const d=new Date(f.y,f.m+Number(x.m),1);f.y=d.getFullYear();f.m=d.getMonth();return draw(b.id)}
+  if(x.rt){f.times=f.times.filter(t=>t!==x.rt);return draw('time')}
+  if(b.id==='addt'){const t=el('time').value;if(t&&!f.times.includes(t))f.times.push(t);return draw('time')}
+  if(b.id==='edit'){ferdig=false;return draw('name')}
+  if(b.id==='ics')return ics();
+  if(x.copy){const t=el(x.copy),o=el(x.copy+'-ok');t.select();const no=()=>{o.textContent='Teksten er markert, kopier den selv'};
+    try{navigator.clipboard.writeText(t.value).then(()=>{o.textContent='Kopiert'},no)}catch{no()}return}
+  if(b.id==='oppdater')return gjor(async()=>{await hent();draw('oppdater')});
+  if(x.win||b.id==='undo')return gjor(async()=>{await kall('PUT','/'+id+'/won',{won:x.win?Number(x.win):null});ny=false;await hent();draw();scrollTo(0,0)});
+  if(x.slett)return gjor(async()=>{await kall('DELETE','/'+id+'/answers/'+x.slett);await hent();draw()});
+  if(b.id==='slettalt')return gjor(async()=>{await kall('DELETE','/'+id);glem();location.href=base});
+});
+document.addEventListener('input',e=>{const t=e.target;if(t.id==='title')f.title=t.value;if(t.id==='name')mine.name=t.value});
+document.addEventListener('change',e=>{const t=e.target;
+  if(t.id==='min'){f.min=Number(t.value);draw('min')}
+  if(t.dataset.keep)f.off=t.checked?f.off.filter(k=>k!==t.dataset.keep):[...f.off,t.dataset.keep];
+  if(t.dataset.pick){const i=Number(t.dataset.pick);mine.picks=t.checked?[...mine.picks,i].sort((a,b)=>a-b):mine.picks.filter(p=>p!==i);if(t.checked){mine.none=false;el('none').checked=false}}
+  if(t.id==='none'){mine.none=t.checked;if(t.checked){mine.picks=[];document.querySelectorAll('[data-pick]').forEach(c=>{c.checked=false})}}
+});
+document.addEventListener('submit',e=>{e.preventDefault();
+  if(e.target.id==='flag'){const slots=draftSlots().filter(s=>!f.off.includes(s.d+s.t));
+    if(!f.title.trim())return feil('Skriv hva det gjelder.');
+    if(!f.days.length)return feil('Velg minst én dag.');
+    if(!slots.length)return feil('Velg minst ett klokkeslett.');
+    return gjor(async()=>{const r=await kall('POST','',{title:f.title,minutes:f.min,slots});
+      store.set('egne',[{id:r.id,key:r.key,title:f.title.trim()},...(store.get('egne')||[])].slice(0,20));
+      try{sessionStorage.setItem('nkd:ny',r.id)}catch{}
+      location.href=base+'?a='+r.id+'#n='+r.key})}
+  if(!mine.name.trim())return feil('Skriv navnet ditt.');
+  if(!mine.picks.length&&!mine.none)return feil('Kryss av for minst én tid, eller for at du ikke kan.');
+  gjor(async()=>{const r=await kall('POST','/'+id+'/answers',{name:mine.name,picks:mine.picks,...(mine.token?{token:mine.token}:{})});
+    mine.name=mine.name.trim();mine.token=r.token;store.set('svar:'+id,mine);store.set('navn',mine.name);ferdig=true;draw();scrollTo(0,0)});
+});
+window.addEventListener('hashchange',()=>location.reload());
+draw();
+if(id&&!q.has('personvern'))gjor(async()=>{
+  await hent();ferdig=!!mine.token;
+  try{ny=sessionStorage.getItem('nkd:ny')===id;sessionStorage.removeItem('nkd:ny')}catch{}
+  document.title=poll.title+' – Når kan du?';draw()});
+}
+</script>
+</body>
+</html>
